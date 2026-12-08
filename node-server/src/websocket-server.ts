@@ -66,10 +66,9 @@ export function attachPlanningPokerWebSocketServer(
                 }
                 return
             case 'participant-left':
-                broadcast({
-                    players: session.getWebSocketPlayers(),
-                    ...(event.transport === 'websocket' && !event.retained && { reset: true }),
-                })
+                // No reset flag: leaving doesn't reset the round, and telling clients it
+                // did desyncs them from a revealed round they can then no longer act on.
+                broadcastPlayers()
                 if (event.revealed) {
                     broadcastChoices()
                 }
@@ -164,7 +163,7 @@ export function attachPlanningPokerWebSocketServer(
                         subject: state.round.subject ?? null,
                         ...(state.round.status === 'revealed' && { choices: players }),
                     }))
-                    broadcast({ players, reset: true }, socket)
+                    broadcast({ players }, socket)
                 } catch (error) {
                     sendDomainError(socket, error, message.action)
                 }

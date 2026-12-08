@@ -79,7 +79,7 @@ describe('planning poker WebSocket adapter', () => {
 
         bob.socket.send(JSON.stringify({ action: 'register', name: 'Robert' }))
         expect(await bob.next(message => message.action === 'register')).toMatchObject({ reset: true })
-        expect(await alice.next(message => message.players?.length === 2)).toMatchObject({ reset: true })
+        expect((await alice.next(message => message.players?.length === 2)).reset).toBeUndefined()
 
         alice.socket.send(JSON.stringify({ action: 'record-choice', choice: '5' }))
         const hiddenVote = await bob.next(message => message.name === 'Alice' && message.selected === true)
@@ -192,7 +192,7 @@ describe('planning poker WebSocket adapter', () => {
         expect(reveal.choices?.find(player => player.name === 'Observer')?.choice).toBeUndefined()
     })
 
-    test('keeps the legacy reset flag and recomputes reveal on browser disconnect', async () => {
+    test('keeps recorded votes and recomputes reveal on browser disconnect', async () => {
         const alice = await connect(url)
         const bob = await connect(url)
         const carol = await connect(url)
@@ -213,7 +213,7 @@ describe('planning poker WebSocket adapter', () => {
         carol.socket.close()
 
         const disconnect = await alice.next(message => message.players?.length === 2)
-        expect(disconnect.reset).toBe(true)
+        expect(disconnect.reset).toBeUndefined()
         expect(disconnect.players).toEqual(expect.arrayContaining([
             expect.objectContaining({ name: 'Alice', selected: true }),
             expect.objectContaining({ name: 'Robert', selected: true }),
@@ -223,6 +223,32 @@ describe('planning poker WebSocket adapter', () => {
             expect.objectContaining({ name: 'Alice', choice: '5' }),
             expect.objectContaining({ name: 'Robert', choice: '8' }),
         ]))
+    })
+
+    test('keeps existing browsers on the revealed round when someone joins after reveal', async () => {
+        const alice = await connect(url)
+        const bob = await connect(url)
+        sockets.push(alice.socket, bob.socket)
+        alice.socket.send(JSON.stringify({ action: 'register', name: 'Alice' }))
+        await alice.next(message => message.action === 'register')
+        bob.socket.send(JSON.stringify({ action: 'register', name: 'Robert' }))
+        await bob.next(message => message.action === 'register')
+        await alice.next(message => message.players?.length === 2)
+        alice.socket.send(JSON.stringify({ action: 'record-choice', choice: '3' }))
+        bob.socket.send(JSON.stringify({ action: 'record-choice', choice: '5' }))
+        await alice.next(message => Array.isArray(message.choices), 'reveal')
+
+        const carol = await connect(url)
+        sockets.push(carol.socket)
+        carol.socket.send(JSON.stringify({ action: 'register', name: 'Carol' }))
+        expect(await carol.next(message => message.action === 'register')).toMatchObject({ reset: true })
+        const joined = await alice.next(message => message.players?.length === 3, 'late join broadcast')
+        expect(joined.reset).toBeUndefined()
+        expect(joined.players?.find(player => player.name === 'Robert')?.choice).toBe('5')
+
+        carol.socket.close()
+        const left = await alice.next(message => message.players?.length === 2, 'late leave broadcast')
+        expect(left.reset).toBeUndefined()
     })
 
     test('prevents MCP lifecycle tools from evicting browser participants', async () => {
@@ -358,7 +384,7 @@ describe('planning poker WebSocket adapter', () => {
         alice.socket.send(JSON.stringify({ action: 'register', name: 'Alice' }))
         const registration = await alice.next(message => message.action === 'register')
         expect(registration.subject).toBeNull()
-        // Drain the {players, reset: true} broadcast bob (already connected but
+        // Drain the {players} broadcast bob (already connected but
         // unregistered) receives from Alice's registration, so it doesn't satisfy a
         // later `reset === true` wait.
         await bob.next(message => message.players?.length === 1, 'broadcast from Alice registering')
